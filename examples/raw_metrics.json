@@ -1,0 +1,9 @@
+{
+  "benchmark": "test_core",
+  "eval": {
+    "qwen": {
+      "f1_score": 88.42,
+      "exact_n": 240
+    }
+  }
+}
