@@ -1,0 +1,28 @@
+{
+  "name": "general-review-kernel",
+  "owner": {
+    "name": "wsqUsaqi537"
+  },
+  "metadata": {
+    "description": "Domain-agnostic, anti-sycophancy review kernel with zero-dependency deterministic Python checks and pluggable third-party SKILL.md mounting.",
+    "version": "1.1.0",
+    "homepage": "https://github.com/wsqUsaqi537/General-review-kernel"
+  },
+  "plugins": [
+    {
+      "name": "general-review-kernel",
+      "source": "./skills/general-review-kernel",
+      "description": "Deterministic anti-sycophancy review kernel (claims floor, Decimal math/tie-outs, cross-file reconcile, quote grounding, diff lock, and third-party SKILL.md lens).",
+      "version": "1.1.0",
+      "license": "MIT",
+      "keywords": [
+        "review",
+        "audit",
+        "fact-check",
+        "anti-sycophancy",
+        "reconcile",
+        "verification"
+      ]
+    }
+  ]
+}

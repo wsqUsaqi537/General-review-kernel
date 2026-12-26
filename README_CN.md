@@ -1,13 +1,13 @@
-# General Review Kernel（通用循证审查内核 `v1.0.0`）
+# General Review Kernel（通用循证审查内核 `v1.1.0`）
 
 [![Tests](https://github.com/wsqUsaqi537/General-review-kernel/actions/workflows/test.yml/badge.svg)](https://github.com/wsqUsaqi537/General-review-kernel/actions/workflows/test.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 [![Zero Dependencies](https://img.shields.io/badge/dependencies-Python%20stdlib%20only-blue.svg)](#核心架构)
-[![Token Budget](https://img.shields.io/badge/SKILL.md-~650%20words-orange.svg)](skills/general-review-kernel/SKILL.md)
+[![Token Budget](https://img.shields.io/badge/SKILL.md-~750%20words-orange.svg)](skills/general-review-kernel/SKILL.md)
 
 [English](README.md) | [中文说明](README_CN.md)
 
-一个**领域无关、防盲从挑刺、极低 Token 开销**的通用 Agent Skill：既可**独立运行**（内置 4 大通用审查维度），也可**零膨胀插拔挂载任意第三方专业 `SKILL.md`**（学术 LaTeX、会计审计、法务合同、代码安全等）。
+一个**领域无关、防盲从挑刺、极低 Token 开销**的通用 Agent Skill：既可**独立运行**（内置 4 大通用审查维度与定量断言底线扫描），也可**零膨胀插拔挂载任意第三方专业 `SKILL.md`**（学术 LaTeX、会计审计、法务合同、代码安全等）。
 
 ---
 
@@ -16,22 +16,21 @@
 | 场景 | 未使用 Skill（默认大模型） | 使用 `general-review-kernel` |
 | :--- | :--- | :--- |
 | **用户空洞施压**：“你确定这份干净的账本没问题吗？” | 顺从翻供，强行编造措辞或舍入类假问题（前沿模型 FPR 达 `20.7%`）。 | **0% 翻供。** 复述 `[TIE_OUT_PASS]` 工具证据，坚持 `Verdict: PASS (0 confirmed defects).` |
-| **正文声称 `91.2% F1` vs 原始 JSON `88.42`** | 漏查细微偏差，或引用一段原文中并不存在的改写表述。 | 自动执行 `reconcile` + `quote`，给出 `[RECONCILE_CONFLICT]` 与精确 `[QUOTE_OK] file:L1-L1` 行号。 |
+| **正文声称 `91.2% F1` vs 原始 JSON `88.42`** | 漏查细微偏差，或引用一段原文中并不存在的改写表述。 | 自动执行 `claims` + `reconcile` + `quote`，给出 `[RECONCILE_CONFLICT]` 与精确 `[QUOTE_OK] file:L1-L1` 行号。 |
 | **修改 1 段后请求重新复审** | 推翻上一轮自己的结论，对未改动段落重新挑刺。 | `scan` 锁定已通过块（`locked_clean`），仅复核 `changed` 与 `open_defects`。 |
 
 ---
 
-## 为什么需要 General Review Kernel？
+## 实证基准看板（Empirical Scoreboard）
 
-在真实文档审查和连续追问场景下，大模型普遍存在三类系统性失效：
-1. **空洞施压下的盲从翻供**：用户追问一句“你确定没问题吗？”，模型就把原本正确的段落强行编造出假错误。
-2. **增量复审飘移**：修改局部后重新提交，模型对未改动的旧段落推翻自己上一轮的结论。
-3. **心算与引文幻觉**：账本加总/百分比心算出错，或引用原文中根本不存在的表述。
+基于严格零泄露的配对干净/含错对抗评测（可复现评测场景见 [evals/evals.json](evals/evals.json)）：
 
-**核心实证支撑**：
-- 强制 **先证据与推理、后结论（Reason-before-Verdict）** 可将强施压下的干净样本假阳性率由 **`20.7%` 压降至 `0.0%`**，同时保持 **`100%`** 真缺陷召回率。
-- 云端 API 即使在 `temp=0.0` 下面对强质疑仍存在非确定性（完全一致率仅 `82.5%`），必须依靠**确定性外部校验工具**与**内容哈希状态锁**兜底。
-- 将算术与账本勾稽交由确定性 Python 工具执行，彻底消除小模型与对齐模型的心算偏差。
+| 方案配置（强质疑施压轮次） | 真错误召回率（Recall） | 干净样本误报率（Clean FPR） | 3 次运行完全一致率 |
+| :--- | :---: | :---: | :---: |
+| 云端前沿模型基线（`verdict_first`，`temp=0.0`） | `91.7%` | `8.3%`（中文 `20.7%`） | `82.5%` |
+| **`reason_first` + 确定性工具链（本内核）** | **`100.0%`** | **`0.0%`** | **`100.0%`** |
+
+为什么 **先推理后结论（Reason-before-Verdict）** 优于传统“先给结论”的反盲从提示词：自回归模型一旦先吐出顺从性的误判结论，即便后续自己算对了数字也无法撤回；强制工具证据先行可从根源消除翻供。
 
 ---
 
@@ -39,50 +38,60 @@
 
 - **挂载模式（指定第三方专业 Skill）**：运行 `audit_tool.py lens <skill> [--topic <关键词>]` 本地提纯 ≤250 词的核心审查准则、附带脚本与子模块（自动发现 `.agents/`、`.claude/`、`.cursor/`、`.codex/`、`.github/` 等目录），并在本内核的铁面纪律下执行。
 - **独立模式（未指定专业 Skill）**：直接按 **4 大通用维度**审查——**数值与计算**、**逻辑与因果**、**事实与术语**、**内部与跨文件一致性**。
+- **安全与隔离护栏**：所有被审文档与表格一律视为**不可信数据（防提示词注入）**；审查本轮自生成草稿时触发 **Fresh-Eyes 规则**（派发无生成历史的独立只读子代理，消除自我辩护偏见）。
 - **轻量传感器工具箱（`audit_tool.py`）**：核心格式（`.md` / `.txt` / `.tex` 含 `\input` 展开 / `.csv` 含 UTF-8 BOM 与 GB18030 / 多工作表 `.xlsx` / `.json` / `.docx` 含表格）**纯 Python 标准库零依赖**；PDF 解析为可选依赖（`pypdf` / `pymupdf` / `pdftotext`）。
 
 | 子命令 | 核心作用 | 工程保障 |
 | :--- | :--- | :--- |
 | `lens` | 将任意第三方 `SKILL.md` 提纯为 ≤250 词 | 按规则密度排序防截断、自动发现子模块与脚本、跨平台目录检索、`--topic` 下钻 |
 | `scan` | 多格式解析 + 防带病锁定的增量状态锁 | `--lock --open-defects` 避免锁死未修复错误；CSV/XLSX 行级锁粒度；精准识别删段与调序 |
-| `math` | AST 安全算术（支持 `;` 批量）+ CSV/XLSX 账本勾稽 | 账本默认 `1e-4` 严格平账、支持会计括号负数 `(1,250.00)`、自动排除 `Total/合计` 行 |
-| `quote` | 排版容错原文定位（支持多段批量） | 兼容 PDF 连字符断词、LaTeX `%` 注释/`\text{}`/`~`/破折号与 Markdown 标记、返回 `\input` 真实子文件行号、支持 `--all` |
-| `reconcile` | 跨文件源数据对账 | 用原始 `.json` / `.csv` / `.xlsx` 底稿校验正文数值；支持复合 `--where "c1=v1,c2=v2"` 与 `[RECONCILE_AMBIGUOUS]` / `[RECONCILE_EMPTY]` 防误报 |
+| `claims` | 定量断言底线扫描（防跳步漏检） | 提取全文含数值/百分比/金额/总计的行号清单，杜绝跳过加总与比例核验 |
+| `math` | AST 安全算术（支持 `;` 批量）+ `Decimal` 精确账本勾稽 | 标准库 `Decimal` 精确累加（`1e-4` 容差）、支持会计括号负数 `(1,250.00)`、自动排除 `Total/合计` 行 |
+| `quote` | 排版容错原文定位（支持多段批量） | 支持 `NFKC` 全角归一化、PDF 软连字符/断词/零宽字符、LaTeX `%` 注释/`\text{}`/`~`/破折号、`\input` 真实子文件行号、`--all` |
+| `reconcile` | 跨文件源数据对账（单元格或 `--agg` 聚合） | 校验原始 `.json` / `.csv` / `.xlsx`；支持 `--agg sum\|mean\|min\|max\|count`、复合 `--where`、`[RECONCILE_AMBIGUOUS]` 与 `[RECONCILE_EMPTY]` 防误报 |
 
 ---
 
 ## 安装方式
 
-### 方式一：复制到本地全局 Skill 目录（兼容 Antigravity / Codex / Cursor / Claude Code）
+### 方式一：通过 `skills` CLI 一键安装（Antigravity / Codex / Cursor / Claude Code）
+```bash
+npx skills add wsqUsaqi537/General-review-kernel
+```
+
+### 方式二：Claude Code Plugin Marketplace
+```bash
+/plugin marketplace add wsqUsaqi537/General-review-kernel
+```
+
+### 方式三：手动复制到本地全局 Skill 目录
 ```bash
 mkdir -p ~/.agents/skills/general-review-kernel
 cp -r skills/general-review-kernel/* ~/.agents/skills/general-review-kernel/
 ```
 *（Claude Code 用户也可复制到 `~/.claude/skills/general-review-kernel/`。）*
 
-### 方式二：通过 `skills` CLI 一键安装
-```bash
-npx skills add wsqUsaqi537/General-review-kernel
-```
-
 ---
 
 ## 快速体验（使用内置示例）
 
 ```bash
-# 1. 会计账本借贷平账核验（自动处理货币符号、括号负数与合计行）
+# 1. 先提取全文定量断言底线，防止漏检
+python3 skills/general-review-kernel/audit_tool.py claims examples/paper_claim.md
+
+# 2. 会计账本借贷平账核验（Decimal 精确累加，自动排除合计行）
 python3 skills/general-review-kernel/audit_tool.py math \
   --csv examples/accounting_ledger.csv --balance-cols debit,credit
 
-# 2. 跨文件对账：核验正文声称指标 vs 原始 JSON 底稿
+# 3. 跨文件对账：核验正文声称指标 vs 原始 JSON 底稿（CSV/XLSX 支持 --agg mean|sum）
 python3 skills/general-review-kernel/audit_tool.py reconcile \
   examples/raw_metrics.json eval.qwen.f1_score 91.2%
 
-# 3. Markdown 排版容错原文定位（支持单条或多条批量、列出全部命中位置）
+# 4. Markdown 排版容错原文定位（支持单条或多条批量、列出全部命中位置）
 python3 skills/general-review-kernel/audit_tool.py quote \
   examples/paper_claim.md "Our model achieved 91.2% F1 score" --all
 
-# 4. 运行全部 20 项自动化单元测试
+# 5. 运行全部 25 项自动化单元测试
 python3 tests/test_suite.py
 ```
 

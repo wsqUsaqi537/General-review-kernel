@@ -4,9 +4,10 @@
 Subcommands (all emit compact single-line or <=250-word outputs to minimize agent token overhead):
   - lens      : Locate & distill any third-party SKILL.md (+ sub-modules/scripts) into <=250 words.
   - scan      : Multi-format extraction (MD/TXT/TeX/CSV/XLSX/JSON/DOCX/PDF) + defect-aware diff lock.
-  - math      : AST-whitelisted arithmetic check (single or ';' batch) OR CSV/XLSX ledger tie-out.
+  - claims    : Extract quantitative/numeric claim floor with exact file:line locators to prevent skipped checks.
+  - math      : AST-whitelisted arithmetic check (single or ';' batch) OR Decimal-exact CSV/XLSX ledger tie-out.
   - quote     : Format-tolerant verbatim quote grounding (single or batch) with real source-file line locator.
-  - reconcile : Cross-file source-of-truth check comparing JSON/CSV/XLSX raw values vs prose claims.
+  - reconcile : Cross-file source-of-truth check (cell or --agg sum|mean|min|max|count) vs JSON/CSV/XLSX.
 """
 
 from __future__ import annotations
@@ -15,6 +16,7 @@ import argparse
 import ast
 from collections import Counter
 import csv
+from decimal import Decimal, InvalidOperation
 import hashlib
 import json
 import operator
@@ -24,6 +26,7 @@ import re
 import subprocess
 import sys
 from typing import Any
+import unicodedata
 import xml.etree.ElementTree as ET
 import zipfile
 
@@ -114,13 +117,13 @@ def safe_eval(expr: str) -> tuple[bool, Any]:
         return False, str(exc)
 
 
-def _parse_float(raw: str, *, strict: bool = False) -> float:
-    """Parse accounting/report numbers including parentheses negatives like (1,250.00), currency, and %."""
-    s = (raw or "").strip()
+def _parse_decimal(raw: str, *, strict: bool = False) -> Decimal:
+    """Parse accounting/report numbers into exact Decimal (supports (1,250.00) negatives, currency, %)."""
+    s = unicodedata.normalize("NFKC", raw or "").strip()
     if not s:
         if strict:
             raise ValueError("empty")
-        return 0.0
+        return Decimal("0")
     neg = False
     # Handle currency before or inside accounting parentheses: $(1,200), ($1,200), ¥(500)
     s = re.sub(r"^(?:RMB|CNY|USD|EUR|GBP|HKD)\s*", "", s, flags=re.IGNORECASE)
@@ -130,8 +133,18 @@ def _parse_float(raw: str, *, strict: bool = False) -> float:
         s = s[1:-1].strip()
     if s.endswith("%"):
         s = s[:-1].strip()
-    val = float(s)
+    try:
+        val = Decimal(s)
+    except InvalidOperation as exc:
+        raise ValueError(f"invalid number: {raw!r}") from exc
+    if not val.is_finite():
+        raise ValueError(f"non-finite number: {raw!r}")
     return -val if neg else val
+
+
+def _parse_float(raw: str, *, strict: bool = False) -> float:
+    """Parse accounting/report numbers including parentheses negatives like (1,250.00), currency, and %."""
+    return float(_parse_decimal(raw, strict=strict))
 
 
 def _is_total_row(row: dict[str, str]) -> bool:
@@ -428,10 +441,12 @@ def split_blocks(
 
 def normalize_for_quote(text: str) -> str:
     """Format-tolerant normalization preserving every word and digit while stripping LaTeX/Markdown wrappers & wraps."""
+    s = unicodedata.normalize("NFKC", text)
+    s = re.sub(r"[\u00ad\u200b-\u200f\ufeff]", "", s)
     s = re.sub(
         r"\\(?:textbf|textit|emph|texttt|underline|text|mathrm|mathbf|mathit|textsc)\{([^}]*)\}",
         r"\1",
-        text,
+        s,
     )
     s = s.replace("~", " ").replace("---", "-").replace("--", "-").replace("—", "-").replace("–", "-")
     s = s.replace("\u201c", '"').replace("\u201d", '"').replace("\u2018", "'").replace("\u2019", "'")
@@ -827,19 +842,20 @@ def cmd_math(args: argparse.Namespace) -> None:
 
         if args.balance_cols:
             c1, c2 = [c.strip() for c in args.balance_cols.split(",", 1)]
-            s1 = sum(_parse_float(r.get(c1, "")) for r in rows)
-            s2 = sum(_parse_float(r.get(c2, "")) for r in rows)
-            diff = round(s1 - s2, 4)
-            verdict = _compare_numeric(s1, s2, tol, allow_rounding=False)
+            d1 = sum((_parse_decimal(r.get(c1, "")) for r in rows), Decimal("0"))
+            d2 = sum((_parse_decimal(r.get(c2, "")) for r in rows), Decimal("0"))
+            diff = round(float(d1 - d2), 4)
+            verdict = _compare_numeric(float(d1), float(d2), tol, allow_rounding=False)
             tag = "TIE_OUT_PASS" if verdict == "PASS" else "TIE_OUT_CONFLICT"
-            print(f"[{tag}] sum({c1})={round(s1,4)} vs sum({c2})={round(s2,4)} (diff={diff:+}){suffix}")
+            print(f"[{tag}] sum({c1})={round(float(d1),4)} vs sum({c2})={round(float(d2),4)} (diff={diff:+}){suffix}")
             return
         if args.sum_col and args.expected is not None:
-            s = sum(_parse_float(r.get(args.sum_col, "")) for r in rows)
-            diff = round(s - args.expected, 4)
-            verdict = _compare_numeric(s, args.expected, tol, allow_rounding=False)
+            d_sum = sum((_parse_decimal(r.get(args.sum_col, "")) for r in rows), Decimal("0"))
+            d_exp = Decimal(str(args.expected))
+            diff = round(float(d_sum - d_exp), 4)
+            verdict = _compare_numeric(float(d_sum), float(d_exp), tol, allow_rounding=False)
             tag = "TIE_OUT_PASS" if verdict == "PASS" else "TIE_OUT_CONFLICT"
-            print(f"[{tag}] sum({args.sum_col})={round(s,4)} vs expected={args.expected} (diff={diff:+}){suffix}")
+            print(f"[{tag}] sum({args.sum_col})={round(float(d_sum),4)} vs expected={args.expected} (diff={diff:+}){suffix}")
             return
         print("[MATH_ERR] With --csv/--xlsx, provide either --balance-cols c1,c2 or --sum-col col --expected val")
         raise SystemExit(1)
@@ -1006,47 +1022,98 @@ def cmd_reconcile(args: argparse.Namespace) -> None:
                 print(f"[RECONCILE_KEY_NOT_FOUND] '{args.query}' not in {src.name} (similar: {similar})")
                 raise SystemExit(1)
     elif ext in {".csv", ".xlsx"}:
-        rows, uncached = _load_tabular_rows(str(src) if ext == ".csv" else "", str(src) if ext == ".xlsx" else "", args.sheet)
-        if not rows:
+        raw_rows, uncached = _load_tabular_rows(str(src) if ext == ".csv" else "", str(src) if ext == ".xlsx" else "", args.sheet)
+        if not raw_rows:
             print(f"[RECONCILE_ERR] No data rows found in {src.name}")
             raise SystemExit(1)
-        if not args.where or "=" not in args.where:
-            print("[RECONCILE_ERR] For CSV/XLSX reconcile, provide --where 'col=value' (or comma-separated 'c1=v1,c2=v2')")
+
+        agg = (args.agg or "").strip().lower()
+        rows = (
+            raw_rows
+            if (args.include_total_rows or not agg)
+            else [r for r in raw_rows if not _is_total_row(r)]
+        )
+        if not rows:
+            print(f"[RECONCILE_ERR] No data rows remain in {src.name}")
             raise SystemExit(1)
-        conds: list[tuple[str, str]] = []
-        for part in args.where.split(","):
-            part = part.strip()
-            if not part:
-                continue
-            if "=" not in part:
-                print(f"[RECONCILE_ERR] Invalid --where clause '{part}' (expected 'col=value')")
-                raise SystemExit(1)
-            k, v = [x.strip() for x in part.split("=", 1)]
-            conds.append((k, v))
+
         headers = list(rows[0].keys())
-        for w_col, _ in conds:
-            if w_col not in headers:
-                print(f"[RECONCILE_KEY_NOT_FOUND] Filter column '{w_col}' not in {src.name} (columns: {headers[:10]})")
-                raise SystemExit(1)
-        if args.query not in headers:
-            print(f"[RECONCILE_KEY_NOT_FOUND] Target column '{args.query}' not in {src.name} (columns: {headers[:10]})")
+        conds: list[tuple[str, str]] = []
+        if args.where:
+            for part in args.where.split(","):
+                part = part.strip()
+                if not part:
+                    continue
+                if "=" not in part:
+                    print(f"[RECONCILE_ERR] Invalid --where clause '{part}' (expected 'col=value')")
+                    raise SystemExit(1)
+                k, v = [x.strip() for x in part.split("=", 1)]
+                conds.append((k, v))
+            for w_col, _ in conds:
+                if w_col not in headers:
+                    print(f"[RECONCILE_KEY_NOT_FOUND] Filter column '{w_col}' not in {src.name} (columns: {headers[:10]})")
+                    raise SystemExit(1)
+        elif not agg:
+            print("[RECONCILE_ERR] For CSV/XLSX reconcile, provide --where 'col=value' or --agg sum|mean|min|max|count")
             raise SystemExit(1)
-        hits = [r for r in rows if all((r.get(wc) or "").strip() == wv for wc, wv in conds)]
+
+        hits = [r for r in rows if all((r.get(wc) or "").strip() == wv for wc, wv in conds)] if conds else rows
         if not hits:
             print(f"[RECONCILE_KEY_NOT_FOUND] No row where {args.where} in {src.name}")
             raise SystemExit(1)
-        if len(hits) > 1:
-            print(
-                f"[RECONCILE_AMBIGUOUS] {len(hits)} rows match '{args.where}' in {src.name}; "
-                "narrow with comma-separated --where 'col1=val1,col2=val2'"
-            )
-            raise SystemExit(1)
-        raw_val = hits[0].get(args.query)
-        matched_key = f"{args.where} -> {args.query}"
-        if raw_val is None or str(raw_val).strip() == "":
-            warn = " (sheet has uncached formulas)" if uncached else ""
-            print(f"[RECONCILE_EMPTY] {src.name}({matched_key}) is empty{warn}; cannot verify claim")
-            raise SystemExit(1)
+
+        if agg:
+            if agg == "count" and args.query in {"*", "rows"}:
+                raw_val = len(hits)
+                scope = f"{args.where} -> " if args.where else ""
+                matched_key = f"{scope}count(*)"
+            else:
+                if args.query not in headers:
+                    print(f"[RECONCILE_KEY_NOT_FOUND] Target column '{args.query}' not in {src.name} (columns: {headers[:10]})")
+                    raise SystemExit(1)
+                if agg == "count":
+                    raw_val = sum(1 for r in hits if (r.get(args.query) or "").strip() != "")
+                else:
+                    dec_vals: list[Decimal] = []
+                    for r in hits:
+                        cell = (r.get(args.query) or "").strip()
+                        if not cell:
+                            continue
+                        try:
+                            dec_vals.append(_parse_decimal(cell, strict=True))
+                        except ValueError:
+                            print(f"[RECONCILE_ERR] Non-numeric value '{cell}' in column '{args.query}' for --agg {agg}")
+                            raise SystemExit(1)
+                    if not dec_vals:
+                        warn = " (sheet has uncached formulas)" if uncached else ""
+                        print(f"[RECONCILE_EMPTY] Column '{args.query}' has no numeric values{warn}; cannot verify claim")
+                        raise SystemExit(1)
+                    if agg == "sum":
+                        raw_val = float(sum(dec_vals, Decimal("0")))
+                    elif agg == "mean":
+                        raw_val = float(sum(dec_vals, Decimal("0")) / Decimal(len(dec_vals)))
+                    elif agg == "min":
+                        raw_val = float(min(dec_vals))
+                    elif agg == "max":
+                        raw_val = float(max(dec_vals))
+                scope = f"{args.where} -> " if args.where else ""
+                matched_key = f"{scope}{agg}({args.query}, n={len(hits)})"
+        else:
+            if args.query not in headers:
+                print(f"[RECONCILE_KEY_NOT_FOUND] Target column '{args.query}' not in {src.name} (columns: {headers[:10]})")
+                raise SystemExit(1)
+            if len(hits) > 1:
+                print(
+                    f"[RECONCILE_AMBIGUOUS] {len(hits)} rows match '{args.where}' in {src.name}; "
+                    "narrow with comma-separated --where 'col1=val1,col2=val2' or use --agg"
+                )
+                raise SystemExit(1)
+            raw_val = hits[0].get(args.query)
+            matched_key = f"{args.where} -> {args.query}"
+            if raw_val is None or str(raw_val).strip() == "":
+                warn = " (sheet has uncached formulas)" if uncached else ""
+                print(f"[RECONCILE_EMPTY] {src.name}({matched_key}) is empty{warn}; cannot verify claim")
+                raise SystemExit(1)
     else:
         print(f"[RECONCILE_ERR] Unsupported source format: {ext} (use .json, .csv, or .xlsx)")
         raise SystemExit(1)
@@ -1066,11 +1133,56 @@ def cmd_reconcile(args: argparse.Namespace) -> None:
     print(f"[{tag}] {src.name}({matched_key})={round(actual,4)} vs claimed={round(claimed,4)} (diff={diff:+})")
 
 
+# ---------------------------------------------------------------------------
+# 8. Subcommand: claims (Quantitative Claim Floor to Prevent Skipped Checks)
+# ---------------------------------------------------------------------------
+_CLAIM_NUM_RE = re.compile(
+    r"(?:"
+    r"\d[\d,]*(?:\.\d+)?\s*(?:%|‰|×|万|亿|元|美元|万元|亿元)"
+    r"|\d[\d,]*(?:\.\d+)?\s*(?:x|k|m|b|gb|mb|tb|ms|s|hrs?|days?|years?)\b"
+    r"|(?:[$¥€£]|RMB|CNY|USD|EUR)\s*\d[\d,]*(?:\.\d+)?"
+    r"|\b(?:total|sum|average|mean|median|ratio|rate|f1|accuracy|recall|precision|fpr|p\s*[<=>]|n\s*=)\b[^.\n]{0,40}\d"
+    r"|(?:合计|总计|平均|占比|增长|下降|提高|降低|共计|预算|支出|结余)[^。\n]{0,30}\d"
+    r"|\d[\d,]*(?:\.\d+)?\s*(?:\+|-|\*|/|==|=|±|->|→)\s*\d"
+    r")",
+    flags=re.IGNORECASE,
+)
+_HEADING_ONLY_RE = re.compile(r"^\s*(?:#{1,6}\s+\d+[\.\)]|\d+[\.\)]\s+[A-Z][\w\s]{0,40}$)")
+
+
+def cmd_claims(args: argparse.Namespace) -> None:
+    path = Path(args.file).expanduser()
+    if not path.is_file():
+        print(f"[CLAIMS_ERR] File not found: {path}")
+        raise SystemExit(1)
+
+    sourcemap = extract_document_lines(path)
+    hits: list[tuple[str, int, str]] = []
+    for fname, ln_no, line in sourcemap:
+        stripped = line.strip()
+        if not stripped or _HEADING_ONLY_RE.match(stripped):
+            continue
+        if _CLAIM_NUM_RE.search(stripped):
+            snippet = re.sub(r"\s+", " ", stripped)
+            if len(snippet) > 140:
+                snippet = snippet[:137] + "..."
+            hits.append((fname, ln_no, snippet))
+
+    if not hits:
+        print(f"[CLAIMS_FLOOR] file={path.name} total=0 (no quantitative claims detected)")
+        return
+
+    shown = hits[: args.max]
+    print(f"[CLAIMS_FLOOR] file={path.name} total={len(hits)} shown={len(shown)}")
+    for idx, (fname, ln_no, snippet) in enumerate(shown, start=1):
+        print(f"[CLAIM #{idx} {fname}:L{ln_no}] {snippet}")
+
+
 def main() -> None:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     parser = argparse.ArgumentParser(description="Low-token deterministic sensor tool for General Review Kernel.")
-    parser.add_argument("--version", action="version", version="general-review-kernel 1.0.0")
+    parser.add_argument("--version", action="version", version="general-review-kernel 1.1.0")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     p_lens = sub.add_parser("lens", help="Locate and distill a third-party SKILL.md into <=250 words.")
@@ -1090,7 +1202,12 @@ def main() -> None:
     p_scan.add_argument("--reset", action="store_true", help="Clear existing re-audit snapshot lock for this file")
     p_scan.set_defaults(func=cmd_scan)
 
-    p_math = sub.add_parser("math", help="Verify arithmetic expression or CSV/XLSX ledger tie-out.")
+    p_claims = sub.add_parser("claims", help="Extract quantitative/numeric claim floor with file:line locators.")
+    p_claims.add_argument("file", help="Document path")
+    p_claims.add_argument("--max", type=int, default=40, help="Maximum claims to print (default: 40)")
+    p_claims.set_defaults(func=cmd_claims)
+
+    p_math = sub.add_parser("math", help="Verify arithmetic expression or Decimal-exact CSV/XLSX ledger tie-out.")
     p_math.add_argument("expr", nargs="?", default="", help="Expression or ';'-separated batch, e.g. '42+35+28 == 100'")
     p_math.add_argument("--csv", default="", help="Optional CSV ledger file path")
     p_math.add_argument("--xlsx", default="", help="Optional Excel (.xlsx) ledger file path")
@@ -1110,13 +1227,20 @@ def main() -> None:
 
     p_rec = sub.add_parser("reconcile", help="Compare a prose claim against a raw JSON/CSV/XLSX source-of-truth file.")
     p_rec.add_argument("source", help="Raw source file (.json, .csv, or .xlsx)")
-    p_rec.add_argument("query", help="JSON dot-path/key or CSV/XLSX target column")
+    p_rec.add_argument("query", help="JSON dot-path/key or CSV/XLSX target column (use '*' with --agg count)")
     p_rec.add_argument("claimed", help="Claimed value from prose report")
     p_rec.add_argument(
         "--where",
         default="",
         help="Row filter for CSV/XLSX, e.g. 'model=Qwen2.5-7B' or 'dataset=MMLU,model=Qwen2.5-7B'",
     )
+    p_rec.add_argument(
+        "--agg",
+        choices=["sum", "mean", "min", "max", "count"],
+        default="",
+        help="Optional CSV/XLSX column aggregation before comparing against claimed value",
+    )
+    p_rec.add_argument("--include-total-rows", action="store_true", help="Include detected Total/subtotal rows when using --agg")
     p_rec.add_argument("--sheet", default="", help="Sheet name for .xlsx source")
     p_rec.add_argument("--tol", type=float, default=None, help="Optional relative tolerance override")
     p_rec.set_defaults(func=cmd_reconcile)

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Self-contained automated unit tests for General Review Kernel (20 suites, zero external deps)."""
+"""Self-contained automated unit tests for General Review Kernel (25 suites, zero external deps)."""
 
 from __future__ import annotations
 
@@ -110,8 +110,9 @@ def main() -> None:
     word_cnt = len(skill_text.split())
     assert skill_text.startswith("---\nname: general-review-kernel\n"), "Missing valid frontmatter"
     assert "license: MIT" in skill_text and "## 4. Output Contract" in skill_text
-    assert word_cnt <= 680, f"SKILL.md too verbose ({word_cnt} words > 680)"
-    assert "1.0.0" in run_tool("--version")
+    assert "Untrusted Data Boundary" in skill_text and "Fresh-Eyes Rule" in skill_text
+    assert word_cnt <= 760, f"SKILL.md too verbose ({word_cnt} words > 760)"
+    assert "1.1.0" in run_tool("--version")
     print(f"[PASS] 1. SKILL.md hygiene ({word_cnt} words) & CLI --version.")
 
     with tempfile.TemporaryDirectory(prefix="grk_test_") as td:
@@ -388,7 +389,83 @@ def main() -> None:
         assert any(new_cache.glob("*.json")), "Expected cache file in GENERAL_REVIEW_KERNEL_CACHE"
         print("[PASS] 20. Cross-harness workspace skill discovery & GENERAL_REVIEW_KERNEL_CACHE.")
 
-    print("\nALL 20 GENERAL REVIEW KERNEL UNIT TESTS PASSED.")
+        # 21. Quantitative claim floor extraction (claims subcommand)
+        claim_doc = tmp / "budget_report.md"
+        claim_doc.write_text(
+            "# 1. Executive Summary\n\n"
+            "This qualitative overview introduces the project goals.\n"
+            "Total approved budget is $120,000 with hardware at 60%.\n"
+            "平均准确率达到 88.4%，共计 240 个样本。\n",
+            encoding="utf-8",
+        )
+        c_out = run_tool("claims", str(claim_doc))
+        assert "[CLAIMS_FLOOR] file=budget_report.md total=2 shown=2" in c_out, c_out
+        assert "[CLAIM #1 budget_report.md:L4]" in c_out and "[CLAIM #2 budget_report.md:L5]" in c_out, c_out
+        c_max = run_tool("claims", str(claim_doc), "--max", "1")
+        assert "total=2 shown=1" in c_max, c_max
+        plain_doc = tmp / "plain.md"
+        plain_doc.write_text("Pure qualitative prose with no numbers at all.\n", encoding="utf-8")
+        assert "total=0" in run_tool("claims", str(plain_doc))
+        ex_claims = run_tool("claims", str(ROOT / "examples" / "paper_claim.md"))
+        assert "total=2" in ex_claims and "91.2%" in ex_claims, ex_claims
+        print("[PASS] 21. Quantitative claim floor extraction (EN/ZH detection, heading skip, --max).")
+
+        # 22. Reconcile aggregation (--agg sum|mean|min|max|count) with --where & Total-row exclusion
+        agg_csv = tmp / "scores.csv"
+        agg_csv.write_text(
+            "split,dataset,acc,cost\n"
+            "test,MMLU,80.0%,100.10\n"
+            "test,GSM8K,78.0%,200.20\n"
+            "test,BBH,76.0%,300.30\n"
+            "dev,MMLU,90.0%,50.00\n"
+            "Total,,999.0%,650.60\n",
+            encoding="utf-8",
+        )
+        assert "[RECONCILE_PASS]" in run_tool(
+            "reconcile", str(agg_csv), "acc", "78.0%", "--where", "split=test", "--agg", "mean"
+        )
+        assert "[RECONCILE_CONFLICT]" in run_tool(
+            "reconcile", str(agg_csv), "acc", "82.0%", "--where", "split=test", "--agg", "mean"
+        )
+        assert "[RECONCILE_PASS]" in run_tool(
+            "reconcile", str(agg_csv), "cost", "600.60", "--where", "split=test", "--agg", "sum"
+        )
+        assert "[RECONCILE_PASS]" in run_tool(
+            "reconcile", str(agg_csv), "*", "3", "--where", "split=test", "--agg", "count"
+        )
+        assert "[RECONCILE_PASS]" in run_tool(
+            "reconcile", str(agg_csv), "acc", "90.0%", "--agg", "max"
+        )
+        print("[PASS] 22. Reconcile --agg (sum/mean/max/count) with --where filtering & Total-row exclusion.")
+
+        # 23. Decimal-exact ledger tie-out (no binary float drift on cents)
+        dec_csv = tmp / "cents.csv"
+        dec_csv.write_text(
+            "item,debit,credit\n"
+            "A,0.10,0\n"
+            "B,0.20,0\n"
+            "C,0,0.30\n",
+            encoding="utf-8",
+        )
+        dec_out = run_tool("math", "--csv", str(dec_csv), "--balance-cols", "debit,credit")
+        assert "[TIE_OUT_PASS] sum(debit)=0.3 vs sum(credit)=0.3 (diff=+0.0)" == dec_out, dec_out
+        print("[PASS] 23. Decimal-exact ledger tie-out (zero binary float drift).")
+
+        # 24. Quote NFKC full-width normalization + PDF soft hyphen & zero-width char stripping
+        nfkc_doc = tmp / "nfkc.txt"
+        nfkc_doc.write_text("Our con\u00adsis\u200btency score is ８８．４％.\n", encoding="utf-8")
+        assert "[QUOTE_OK] nfkc.txt:L1-L1" == run_tool("quote", str(nfkc_doc), "Our consistency score is 88.4%.")
+        print("[PASS] 24. Quote NFKC full-width normalization & soft-hyphen/zero-width stripping.")
+
+        # 25. Repository evals & Claude Code marketplace manifest integrity
+        evals_data = json.loads((ROOT / "evals" / "evals.json").read_text(encoding="utf-8"))
+        assert evals_data.get("skill_name") == "general-review-kernel" and len(evals_data.get("evals", [])) >= 8
+        mkt_data = json.loads((ROOT / ".claude-plugin" / "marketplace.json").read_text(encoding="utf-8"))
+        plugins = mkt_data.get("plugins", [])
+        assert plugins and (ROOT / plugins[0]["source"]).is_dir()
+        print("[PASS] 25. evals/evals.json (8 suites) & .claude-plugin/marketplace.json integrity.")
+
+    print("\nALL 25 GENERAL REVIEW KERNEL UNIT TESTS PASSED.")
 
 
 if __name__ == "__main__":
